@@ -224,6 +224,23 @@ Inductive pseudo_ptr_ty :=
   | PSEUDO_FUNC
 .
 
+(** Kernel JIT operations have explicit operands. Execution is not modeled yet. *)
+Inductive arena_cast_direction := UserToArena | ArenaToUser.
+
+Inductive jit_instruction :=
+| Jcallx (target : ireg)
+| Jgotox (target : ireg)
+| Junwind_goto (offset : off)
+| Junwind_exit
+| Jarena_load (sz : sizeOp) (dst base : ireg) (offset : off)
+| Jarena_loadsx (sz : sizeOp) (dst base : ireg) (offset : off)
+| Jarena_store (sz : sizeOp) (base : ireg) (value : ireg + imm) (offset : off)
+| Jarena_atomic (op : atomic_type) (base src : ireg) (offset : off)
+| Jaddr_space_cast (direction : arena_cast_direction) (dst src : ireg)
+| Jpercpu_addr (dst src : ireg)
+| Jstack_arg_load (dst : ireg) (offset : off)
+| Jstack_arg_store (value : ireg + imm) (offset : off).
+
 Inductive instruction : Type :=
   | Plddw  : forall (ty: pseudo_ptr_ty) (dst:ireg) (lo:imm) (hi:imm), instruction           (**r dst = lo | (hi <<32) *)
 
@@ -244,6 +261,10 @@ Inductive instruction : Type :=
   | Pjmp64 : forall (offset:off), instruction                                               (**r 64-bit unconditional jump *)
   | Pjmpcmp : forall (op:cmpOp) (w:width) (r:ireg) (a:ireg+imm) (offset:off), instruction   (**r conditional jump with comparison *)
   | Pcall : forall (cty: call_type) (immediate: imm), instruction                           (**r function call *)
+  | Pjit (operation : jit_instruction)
+  | Ppacket_load (sz : sizeOp) (index : option ireg) (offset : imm)
+  | Pmay_goto (offset : off)
+  | Pcall_metadata (kind : call_type) (immediate : imm) (metadata : off)
   | Pret : instruction                                                                      (**r function return *)
 .
 

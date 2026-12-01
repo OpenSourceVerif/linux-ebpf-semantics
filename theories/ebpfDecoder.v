@@ -142,9 +142,9 @@ Definition decode_insn (opcode : byte) (dst_reg src_reg : ireg) (off : Ptrofs.in
   else if is_jmp64 || is_jmp32 then
     if Z.eqb code 0x0 then (* JA *)
       if is_jmp64 then
-        if check_src_r0 && check_imm_0 then Some (Pjmp64 off) else None
+        if src_is_imm && check_dst_r0 && check_src_r0 && check_imm_0 then Some (Pjmp64 off) else None
       else
-        if check_src_r0 && check_off_0 then Some (Pjmp32 imm) else None
+        if src_is_imm && check_dst_r0 && check_src_r0 && check_off_0 then Some (Pjmp32 imm) else None
     else if Z.eqb code 0xe && is_jmp64 then
       (* For BPF_CALL_ARGS, off selects the interpreter for the stack depth. *)
       if check_dst_r0 && ireg_eqb src_reg R1 then
@@ -283,11 +283,90 @@ Definition Z_to_ireg (i : Z) : option ireg :=
   | 0 => Some R0 | 1 => Some R1 | 2 => Some R2
   | 3 => Some R3 | 4 => Some R4 | 5 => Some R5
   | 6 => Some R6 | 7 => Some R7 | 8 => Some R8
-  | 9 => Some R9 | 10 => Some R10 | 11 => Some RAX
+  | 9 => Some R9 | 10 => Some R10 | 12 => Some RAX
   | _ => None
   end.
 
-Definition find_instr (pc : Z) (bpf_prog : code) : option instruction :=
+(** Decode structured extensions without assigning executable semantics.
+    The default decoder retains the interpreter CALL_ARGS interpretation. *)
+Definition decode_extended_insn (data : int64) : option instruction :=
+  let op := Int64.unsigned (get_sub_insn data 0 8) in
+  let dst := Int64.unsigned (get_sub_insn data 8 4) in
+  let src := Int64.unsigned (get_sub_insn data 12 4) in
+  let off := Ptrofs.repr (Int64.signed (Int64.sign_ext 16 (get_sub_insn data 16 16))) in
+  let imm := Int.repr (Int64.unsigned (get_sub_insn data 32 32)) in
+  let cls := Z.land op 7 in
+  let mode := Z.land op 224 in
+  let size := Z.land (Z.shiftr op 3) 3 in
+  let sz := match size with 0 => Word | 1 => HalfWord | 2 => Byte | _ => DBWord end in
+  let zero_imm := Int.eq imm Int.zero in
+  let zero_off := Ptrofs.eq off Ptrofs.zero in
+  match Z_to_ireg dst, Z_to_ireg src with
+  | Some d, Some r =>
+    if op =? 133 then
+      if (dst =? 0) && negb zero_off then
+        if src =? 1 then Some (Pcall_metadata CallInternal imm off)
+        else if src =? 2 then Some (Pcall_metadata CallByBTF imm off)
+        else None
+      else None
+    else if op =? 141 then
+      if (src =? 0) && zero_off && zero_imm then Some (Pjit (Jcallx d)) else None
+    else if op =? 13 then
+      if (src =? 0) && zero_off && zero_imm then Some (Pjit (Jgotox d)) else None
+    else if op =? 229 then
+      if (dst =? 0) && (src =? 0) && zero_imm then Some (Pmay_goto off) else None
+    else if op =? 149 then
+      if (dst =? 0) && (src =? 1) && zero_imm
+      then Some (Pjit Junwind_exit) else None
+    else if (cls =? 3) && (mode =? 224) then
+      match decode_atomic size imm with
+      | Some aty => Some (Pjit (Jarena_atomic aty d r off)) | None => None end
+    else if (mode =? 160) && ((cls =? 1) || (cls =? 2) || (cls =? 3)) then
+      if (cls =? 1) && zero_imm then Some (Pjit (Jarena_load sz d r off))
+      else if (cls =? 2) && (src =? 0) then Some (Pjit (Jarena_store sz d (inr imm) off))
+      else if (cls =? 3) && zero_imm then Some (Pjit (Jarena_store sz d (inl r) off))
+      else None
+    else if (cls =? 1) && (mode =? 192) && negb (size =? 3) && zero_imm
+    then Some (Pjit (Jarena_loadsx sz d r off))
+    else if (cls =? 0) && negb (size =? 3) && (dst =? 0) && zero_off then
+      if (mode =? 32) && (src =? 0) then Some (Ppacket_load sz None imm)
+      else if mode =? 64 then Some (Ppacket_load sz (Some r) imm)
+      else None
+    else if (op =? 191) && (Ptrofs.signed off =? -1) && zero_imm
+    then Some (Pjit (Jpercpu_addr d r))
+    else if (op =? 191) && (Ptrofs.signed off =? 1) then
+      if Int.unsigned imm =? 1 then Some (Pjit (Jaddr_space_cast UserToArena d r))
+      else if Int.unsigned imm =? 65536 then Some (Pjit (Jaddr_space_cast ArenaToUser d r))
+      else None
+    else None
+  | Some d, None =>
+      if (src =? 11) && (op =? 121) && zero_imm &&
+         (0 <? Ptrofs.signed off) && (Z.modulo (Ptrofs.signed off) 8 =? 0)
+      then Some (Pjit (Jstack_arg_load d off)) else None
+  | None, Some r =>
+      if (dst =? 11) && (Ptrofs.signed off <? 0) &&
+         (Z.modulo (Ptrofs.signed off) 8 =? 0) then
+        if (op =? 122) && (src =? 0)
+        then Some (Pjit (Jstack_arg_store (inr imm) off))
+        else if (op =? 123) && zero_imm
+        then Some (Pjit (Jstack_arg_store (inl r) off))
+        else None
+      else None
+  | _, _ => None
+  end.
+
+(** Only an explicitly selected JCOND representation may resolve unwind_goto.
+    The generic decoder must not reinterpret interpreter CALL_ARGS as unwind. *)
+Definition decode_jcond_insn (data : int64) : option instruction :=
+  if (Int64.unsigned (get_sub_insn data 0 8) =? 229) &&
+     (Int64.unsigned (get_sub_insn data 8 4) =? 0) &&
+     (Int64.unsigned (get_sub_insn data 12 4) =? 1) &&
+     (Int64.unsigned (get_sub_insn data 32 32) =? 0)
+  then Some (Pjit (Junwind_goto
+    (Ptrofs.repr (Int64.signed (Int64.sign_ext 16 (get_sub_insn data 16 16))))))
+  else decode_extended_insn data.
+
+Definition find_core_instr (pc : Z) (bpf_prog : code) : option instruction :=
   match (nth_error bpf_prog (Z.to_nat pc)) with
   | None => None
   | Some data =>
@@ -315,4 +394,23 @@ Definition find_instr (pc : Z) (bpf_prog : code) : option instruction :=
         decode_insn opcode dst_reg src_reg off imm
     | _, _ => None
     end
+  end.
+
+(** The default entry point preserves interpreter CALL_ARGS decoding. *)
+Definition find_instr (pc : Z) (bpf_prog : code) : option instruction :=
+  match find_core_instr pc bpf_prog with
+  | Some i => Some i
+  | None => match nth_error bpf_prog (Z.to_nat pc) with
+      | Some data => decode_extended_insn data
+      | None => None end
+  end.
+
+(** Select JCOND explicitly for JIT bytecode; never decode it as CALL_ARGS. *)
+Definition find_jit_instr (pc : Z) (bpf_prog : code) : option instruction :=
+  match nth_error bpf_prog (Z.to_nat pc) with
+  | Some data =>
+      if Int64.unsigned (get_sub_insn data 0 8) =? 229
+      then decode_jcond_insn data
+      else find_instr pc bpf_prog
+  | None => None
   end.

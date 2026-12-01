@@ -112,6 +112,10 @@ let string_of_insn (ins: Validation.instruction) =
   | Validation.Pload_probe _ -> "<load_probe>"
   | Validation.Ploadsx_probe _ -> "<loadsx_probe>"
   | Validation.Patomic _ -> "<atomic>"
+  | Validation.Pjit _ -> "<jit: execution unsupported>"
+  | Validation.Ppacket_load _ -> "<packet_load: execution unsupported>"
+  | Validation.Pmay_goto _ -> "<may_goto: execution unsupported>"
+  | Validation.Pcall_metadata _ -> "<call_metadata: execution unsupported>"
 
 (* ==== 2.2. value & regset & trace's printer ==== *)
 

@@ -918,6 +918,7 @@ Definition exec_instr (p: ebpf_prog) (i: instruction) (rs:regset) (c_stk: cstk) 
   | Pjmp64 o              => exec_jmp64 o rs c_stk code_id tail_call_cnt m
   | Pjmpcmp op w r ri o   => exec_jmpcmp op w r ri o rs c_stk code_id tail_call_cnt m
   | Pcall CallInternal i  => exec_call_internal i rs c_stk code_id tail_call_cnt m
+  | Pjit _ | Ppacket_load _ _ _ | Pmay_goto _ | Pcall_metadata _ _ _ => Stuck
   | Pret                  => exec_ret rs c_stk code_id tail_call_cnt m
   | _                     => Stuck
   end.
