@@ -19,6 +19,7 @@ Import ListNotations.
 (** RFC9559: TODO *)
 Inductive ireg: Type := R0 | R1 | R2 | R3 | R4 | R5 | R6 | R7 | R8 | R9 
   | R10 (**r eBPF stack frame pointer *)
+  | RPARAMS (**r stack argument register *)
   | RAX (**r hidden auxiliary/helper register *).
 
 Lemma ireg_eq: forall (x y: ireg), {x=y} + {x<>y}.
@@ -190,13 +191,16 @@ Inductive call_type : Type :=
   AND       0x50   atomic and
   XOR       0xa0   atomic xor
 *)
+(** Fetch controls whether a read-modify-write returns the old memory value. *)
+Inductive fetch : Type := with_fetch | no_fetch.
+
 Inductive atomic_type : Type :=
-  | AtomicADD (is_db: bool)
-  | AtomicOR  (is_db: bool)
-  | AtomicAND (is_db: bool)
-  | AtomicXOR (is_db: bool)
-  | AtomicXCHG (is_db: bool)
-  | AtomicCMPXCHG (is_db: bool)
+  | AtomicADD (w: width) (f: fetch)
+  | AtomicOR  (w: width) (f: fetch)
+  | AtomicAND (w: width) (f: fetch)
+  | AtomicXOR (w: width) (f: fetch)
+  | AtomicXCHG (w: width)
+  | AtomicCMPXCHG (w: width)
   | LOAD_ACQUIRE (sz:sizeOp)
   | STORE_RELEASE (sz:sizeOp)
   .
@@ -221,6 +225,23 @@ Inductive pseudo_ptr_ty :=
   | PSEUDO_FUNC
 .
 
+(** Kernel JIT operations have explicit operands. Execution is not modeled yet. *)
+Inductive arena_cast_direction := UserToArena | ArenaToUser.
+
+Inductive jit_instruction :=
+| Jcallx (target : ireg)
+| Jgotox (target : ireg)
+| Junwind_goto (offset : off)
+| Junwind_exit
+| Jarena_load (sz : sizeOp) (dst base : ireg) (offset : off)
+| Jarena_loadsx (sz : sizeOp) (dst base : ireg) (offset : off)
+| Jarena_store (sz : sizeOp) (base : ireg) (value : ireg + imm) (offset : off)
+| Jarena_atomic (op : atomic_type) (base src : ireg) (offset : off)
+| Jaddr_space_cast (direction : arena_cast_direction) (dst src : ireg)
+| Jpercpu_addr (dst src : ireg)
+| Jstack_arg_load (dst : ireg) (offset : off)
+| Jstack_arg_store (value : ireg + imm) (offset : off).
+
 Inductive instruction : Type :=
   | Plddw  : forall (ty: pseudo_ptr_ty) (dst:ireg) (lo:imm) (hi:imm), instruction           (**r dst = lo | (hi <<32) *)
 
@@ -241,6 +262,10 @@ Inductive instruction : Type :=
   | Pjmp64 : forall (offset:off), instruction                                               (**r 64-bit unconditional jump *)
   | Pjmpcmp : forall (op:cmpOp) (w:width) (r:ireg) (a:ireg+imm) (offset:off), instruction   (**r conditional jump with comparison *)
   | Pcall : forall (cty: call_type) (immediate: imm), instruction                           (**r function call *)
+  | Pjit (operation : jit_instruction)
+  | Ppacket_load (sz : sizeOp) (index : option ireg) (offset : imm)
+  | Pmay_goto (offset : off)
+  | Pcall_metadata (kind : call_type) (immediate : imm) (metadata : off)
   | Pret : instruction                                                                      (**r function return *)
 .
 

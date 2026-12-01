@@ -26,7 +26,7 @@ let string_of_reg (r: Validation.ireg) =
   | Validation.R4 -> "r4"  | Validation.R5 -> "r5"
   | Validation.R6 -> "r6"  | Validation.R7 -> "r7"
   | Validation.R8 -> "r8"  | Validation.R9 -> "r9"
-  | Validation.R10 -> "r10" | Validation.RAX -> "rax"
+  | Validation.R10 -> "r10" | Validation.RPARAMS -> "r11" | Validation.RAX -> "rax"
 
 let int64_of_imm (i: Validation.imm) = int64_of_coq_Z (Obj.magic i : Validation.z)
 let int64_of_off (o: Validation.off) = int64_of_coq_Z (Obj.magic o : Validation.z)
@@ -112,6 +112,10 @@ let string_of_insn (ins: Validation.instruction) =
   | Validation.Pload_probe _ -> "<load_probe>"
   | Validation.Ploadsx_probe _ -> "<loadsx_probe>"
   | Validation.Patomic _ -> "<atomic>"
+  | Validation.Pjit _ -> "<jit: execution unsupported>"
+  | Validation.Ppacket_load _ -> "<packet_load: execution unsupported>"
+  | Validation.Pmay_goto _ -> "<may_goto: execution unsupported>"
+  | Validation.Pcall_metadata _ -> "<call_metadata: execution unsupported>"
 
 (* ==== 2.2. value & regset & trace's printer ==== *)
 
