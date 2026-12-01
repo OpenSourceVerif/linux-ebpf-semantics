@@ -1200,6 +1200,16 @@ Definition exec_atomic (w: width) (aty: atomic_type) (dst: ireg) (src: ireg+imm)
   | _ => Stuck
   end.
 
+(** Executable dispatch for trace consumers; atomic steps retain their own relation. *)
+Definition exec_instruction (p: ebpf_prog) (i: instruction) (rs: regset)
+    (stk: cstk) (code_id: option nat) (tail_call_cnt: nat) (m: mem)
+    (addr_map: list addr_region): outcome :=
+  match i with
+  | Patomic aty dst src off =>
+      exec_atomic (atomic_width aty) aty dst src off rs stk code_id tail_call_cnt m
+  | _ => exec_instr p i rs stk code_id tail_call_cnt m addr_map
+  end.
+
 Definition exec_atomic_instr_event (aty: atomic_type): etrace :=
   [eBPF_vload].
 
