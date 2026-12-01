@@ -160,16 +160,21 @@ let helper_event_matches run event =
     parse_helper_return (member "ret" event) = parse_uint64 (List.hd row)
   with Failure _ | Invalid_argument _ | Not_found | Type_error _ -> false
 
-let validate_helper_event spec run event =
-  if not (helper_event_matches run event) then Some false else
-  match spec.helper_post with
-  | MemoryPost _ -> None  (* Requires reconstructed registers and memory. *)
-  | NoMemoryEffect _ ->
-      if member "premem" event <> `List [] || member "postmem" event <> `List []
-         || member "map_effect" event <> `Null then Some false
-      else
-        let ret = event |> member "ret" |> parse_helper_return in
-        helper_validation spec None (Vlong (compcert_int64_of_native ret)) SameMemory
+let validate_helper_event id run event =
+  match find_map_operation id with
+  | Some op -> Map_trace.validate ~uint64:parse_helper_return
+      ~word:compcert_int64_of_native ~z:coq_Z_of_int op run event
+  | None ->
+      Option.bind (find_helper id None) (fun spec ->
+        match spec.helper_pre, spec.helper_post with
+        | None, NoMemoryEffect _ ->
+            if member "premem" event <> `List [] || member "postmem" event <> `List []
+               || member "map_effect" event <> `Null then Some false
+            else
+              let ret = event |> member "ret" |> parse_helper_return in
+              Some (helper_post_holds spec (fun _ -> Vundef) Mem.empty
+                      (Vlong (compcert_int64_of_native ret)) Mem.empty)
+        | _ -> None)
 
 let read_helper_events run = run |> member "helper_events" |> to_list
 
@@ -232,16 +237,19 @@ let validate_legacy_traces ?(validate = semantics_validation)
   end;
   (!passed_count, total_progs)
 
-let validate_helper_run filename verbose run =
+type helper_run_checks = AllPassed | CheckFailed | InvalidLocation
+
+let validate_helper_run filename verbose run checks =
   let events = read_helper_events run in
-  let valid_events = List.for_all (helper_event_matches run) events in
+  let complete_run = capture_complete run in
+  (* Complete captures had their call locations checked during event validation. *)
+  let valid_events = checks <> InvalidLocation && List.for_all (fun event ->
+    (complete_run && capture_complete event) || helper_event_matches run event) events in
   if not valid_events then begin
     Printf.printf "[%s] Helper events have inconsistent, duplicate, or invalid call locations.\n%!" filename;
     (0, 1)
-  end else if not (capture_complete run) ||
-      not (List.for_all (fun event -> capture_complete event &&
-        Option.bind (find_helper (coq_Z_of_int (member "helper_id" event |> to_int)))
-          (fun spec -> validate_helper_event spec run event) = Some true) events) then
+  end else if not complete_run || checks <> AllPassed ||
+      not (List.for_all capture_complete events) then
     (0, 1)
   else if List.exists (fun field -> match member field run with
       | `Null | `List [] -> false | _ -> true) ["maps"; "initial_memory"] then begin
@@ -278,17 +286,18 @@ let run_test trace_root filename verbose =
   let legacy_passed, _ = if legacy_runs = [] then (0, 0) else
     validate_legacy_traces filename verbose (List.map parse_single_program legacy_runs) in
   if helper_runs <> [] then begin
+    let helper_runs = List.map (fun run -> run, ref AllPassed) helper_runs in
     let event_count =
-      List.fold_left (fun count run -> count + List.length (read_helper_events run)) 0 helper_runs
+      List.fold_left (fun count (run, _) -> count + List.length (read_helper_events run)) 0 helper_runs
     in
-    let complete_runs = List.filter capture_complete helper_runs in
+    let complete_runs = List.filter (fun (run, _) -> capture_complete run) helper_runs in
     let complete_events =
-      List.concat_map (fun run -> read_helper_events run |> List.filter capture_complete
-        |> List.map (fun event -> (run, event))) complete_runs
+      List.concat_map (fun (run, checks) -> read_helper_events run |> List.filter capture_complete
+        |> List.map (fun event -> (run, checks, event))) complete_runs
     in
     let distinct_ids =
       complete_events
-      |> List.map (fun (_, event) -> event |> member "helper_id" |> to_int)
+      |> List.map (fun (_, _, event) -> event |> member "helper_id" |> to_int)
       |> List.sort_uniq compare |> List.map string_of_int |> String.concat ", "
     in
     Printf.printf "[%s] Complete runs: %d / %d. Helper events with complete run and event capture: %d / %d (IDs: %s).\n%!"
@@ -296,10 +305,12 @@ let run_test trace_root filename verbose =
       (List.length complete_events) event_count
       (if distinct_ids = "" then "none" else distinct_ids);
     let passed, failed, unsupported =
-      List.fold_left (fun (passed, failed, unsupported) (run, event) ->
+      List.fold_left (fun (passed, failed, unsupported) (run, checks, event) ->
         let id = event |> member "helper_id" |> to_int in
-        let verdict = Option.bind (find_helper (coq_Z_of_int id))
-                        (fun spec -> validate_helper_event spec run event) in
+        let verdict =
+          if helper_event_matches run event then validate_helper_event (coq_Z_of_int id) run event
+          else (checks := InvalidLocation; Some false) in
+        if verdict <> Some true && !checks = AllPassed then checks := CheckFailed;
         match verdict with
         | None -> (passed, failed, unsupported + 1)
         | Some true -> (passed + 1, failed, unsupported)
@@ -311,8 +322,8 @@ let run_test trace_root filename verbose =
     in
     Printf.printf "[%s] Helper checks: %d passed, %d failed. Unsupported helper calls: %d.\n%!"
       filename passed failed unsupported;
-    let helper_passed = List.fold_left (fun count run ->
-      try count + fst (validate_helper_run filename verbose run)
+    let helper_passed = List.fold_left (fun count (run, checks) ->
+      try count + fst (validate_helper_run filename verbose run !checks)
       with Failure message | Invalid_argument message ->
         Printf.printf "[%s] Invalid helper capture: %s\n%!" filename message; count
       | Type_error (message, _) ->

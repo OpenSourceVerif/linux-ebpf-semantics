@@ -23,6 +23,6 @@
 
 (executable
  (name main)
- (modules main)
+ (modules main map_trace)
  (libraries bpf_core debug_printer_lib zarith yojson)
  (modes byte exe))

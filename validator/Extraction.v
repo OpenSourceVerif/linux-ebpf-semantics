@@ -23,4 +23,5 @@ Extract Constant debug_fail_decode => "Debug_hooks.fail_decode".
 Extract Constant debug_fail_decode_oob => "Debug_hooks.fail_decode_oob".
 
 Extraction "validator/validation.ml" semantics_validation
-  semantics_validation_with_helper_check find_helper helper_validation.
+  semantics_validation_with_helper_check find_helper find_map_operation
+  map_helper_spec helper_pre_holds helper_post_holds Mem.storebytes.
