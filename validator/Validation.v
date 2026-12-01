@@ -60,7 +60,7 @@ Fixpoint bpf_interpreter (fuel: nat) (bpf_prog: ebpf_prog) (st: outcome) (addr_m
         match find_code code_id bpf_prog with
         | None => Stuck
         | Some c =>
-          match find_instr (Ptrofs.unsigned ofs) c with
+          match (find_instr InterpreterEncoding) (Ptrofs.unsigned ofs) c with
           | None => Stuck
           | Some i => bpf_interpreter k bpf_prog (exec_instruction bpf_prog i rs stk code_id tail_call_cnt m addr_map) addr_map
           end
@@ -151,7 +151,8 @@ Definition nat_of_ireg (r: ireg): nat :=
   | R8 => 8
   | R9 => 9
   | R10 => 10
-  | RAX => 11
+  | RPARAMS => 11
+  | RAX => 12
   end.
 
 Definition compare_trace_at_pc_aux (r: ireg) (rs: regset) (trace: list int64) (addr_map: list addr_region): bool :=
@@ -188,7 +189,7 @@ Fixpoint bpf_interpreter_trace_check
         match find_code code_id bpf_prog with
         | None => debug_fail_common "find_code failed"
         | Some c =>
-          match find_instr (Ptrofs.unsigned ofs) c with
+          match (find_instr InterpreterEncoding) (Ptrofs.unsigned ofs) c with
           | None =>
               let idx := Z.to_nat (Ptrofs.unsigned ofs) in 
               match nth_error c idx with

@@ -1133,15 +1133,14 @@ Definition update_core (tp: ThreadPool) (t: tid) (r: regset): ThreadPool :=
 |}.
 
 
-(** The encoded atomic width determines the memory operation. The legacy
-    width argument is retained at the relation boundary but cannot alter it. *)
+(** The encoded atomic width determines the memory operation. *)
 Definition atomic_width (aty : atomic_type) :=
   match aty with
   | AtomicADD w _ | AtomicOR w _ | AtomicAND w _ | AtomicXOR w _
   | AtomicXCHG w | AtomicCMPXCHG w => w
   | LOAD_ACQUIRE k | STORE_RELEASE k => sizew k
   end.
-Definition atomic_fun (_w: width) (aty: atomic_type) :=
+Definition atomic_fun (aty: atomic_type) :=
   match aty with
   | AtomicADD w _ => match w with W32 => Val.add | W64 => Val.addl end
   | AtomicOR w _ => match w with W32 => Val.or | W64 => Val.orl end
@@ -1169,7 +1168,7 @@ Definition atomic_should_store aty w m old expected : option bool :=
       | W32 => Val.cmpu_bool (Mem.valid_pointer m) Ceq old expected
       | W64 => Val.cmplu_bool (Mem.valid_pointer m) Ceq old expected end
   | _ => Some true end.
-Definition exec_atomic_store (_w: width) (aty: atomic_type) (dst src: ireg) (o : off)
+Definition exec_atomic_store (aty: atomic_type) (dst src: ireg) (o : off)
     (rs:regset) (stk: cstk) (code_id: option nat) (tail_call_cnt: nat) (m: mem): outcome :=
   match aty with
   | LOAD_ACQUIRE k => exec_load k dst src o rs stk code_id tail_call_cnt m []
@@ -1186,17 +1185,17 @@ Definition exec_atomic_store (_w: width) (aty: atomic_type) (dst src: ireg) (o :
       | None => Stuck
       | Some false => Next (atomic_writeback aty dst src old rs) stk code_id tail_call_cnt m
       | Some true =>
-        match Mem.storev (chunk_of_width w) m addr (atomic_fun w aty old sv) with
+        match Mem.storev (chunk_of_width w) m addr (atomic_fun aty old sv) with
         | None => Stuck
         | Some m' => Next (atomic_writeback aty dst src old rs) stk code_id tail_call_cnt m'
         end
       end
     end
   end.
-Definition exec_atomic (w: width) (aty: atomic_type) (dst: ireg) (src: ireg+imm) (o : off)
+Definition exec_atomic (aty: atomic_type) (dst: ireg) (src: ireg+imm) (o : off)
     (rs:regset) (stk: cstk) (code_id: option nat) (tail_call_cnt: nat) (m: mem): outcome :=
   match src with
-  | inl r => exec_atomic_store w aty dst r o rs stk code_id tail_call_cnt m
+  | inl r => exec_atomic_store aty dst r o rs stk code_id tail_call_cnt m
   | _ => Stuck
   end.
 
@@ -1206,7 +1205,7 @@ Definition exec_instruction (p: ebpf_prog) (i: instruction) (rs: regset)
     (addr_map: list addr_region): outcome :=
   match i with
   | Patomic aty dst src off =>
-      exec_atomic (atomic_width aty) aty dst src off rs stk code_id tail_call_cnt m
+      exec_atomic aty dst src off rs stk code_id tail_call_cnt m
   | _ => exec_instr p i rs stk code_id tail_call_cnt m addr_map
   end.
 
@@ -1215,12 +1214,12 @@ Definition exec_atomic_instr_event (aty: atomic_type): etrace :=
 
 Inductive atomic_step (p: ebpf_prog): tls_state -> etrace -> tls_state -> Prop :=
   | exec_atomic_step:
-      forall c b ofs rs stk code_id tail_call_cnt m rs' stk' code_id' tail_call_cnt' m' et aty w dst src o,
+      forall c b ofs rs stk code_id tail_call_cnt m rs' stk' code_id' tail_call_cnt' m' et aty dst src o,
       rs PC = Vptr b ofs ->
       (code_id = None -> c = (main_code p)) ->
       (forall idx, code_id = Some idx -> (jump_table p) idx = Some c) ->
       find_instr (Ptrofs.unsigned ofs) c = Some (Patomic aty dst src o) ->
-      exec_atomic w aty dst src o rs stk code_id tail_call_cnt m = Next rs' stk' code_id' tail_call_cnt' m' ->
+      exec_atomic aty dst src o rs stk code_id tail_call_cnt m = Next rs' stk' code_id' tail_call_cnt' m' ->
       exec_atomic_instr_event aty = et ->
         atomic_step p (TLS_State rs stk code_id tail_call_cnt m) et (TLS_State rs' stk' code_id' tail_call_cnt' m').
   (*
