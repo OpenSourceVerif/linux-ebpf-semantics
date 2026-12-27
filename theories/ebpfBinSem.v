@@ -1249,6 +1249,7 @@ Inductive nstep: tid -> state -> etrace -> state -> Prop :=
 Inductive astep: tid -> state -> etrace -> state -> Prop :=
   | At_step: forall tp cid ge gm d et rs stk code_id tail_call_cnt tp' rs' stk' code_id' tail_call_cnt' gm' blk,
     (tp_map tp) cid = Some (rs, blk) ->
+    update_core tp cid rs' = tp' ->
     atomic_step global_addr_map (fst (ge blk)) (TLS_State rs stk code_id tail_call_cnt gm) et (TLS_State rs' stk' code_id' tail_call_cnt' gm') ->
       astep cid (mkBuild_state tp ge gm d) et 
                 (mkBuild_state tp' ge gm' d).
