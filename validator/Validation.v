@@ -62,7 +62,7 @@ Fixpoint bpf_interpreter (fuel: nat) (bpf_prog: ebpf_prog) (st: outcome) (addr_m
         | Some c =>
           match find_instr (Ptrofs.unsigned ofs) c with
           | None => Stuck
-          | Some i => bpf_interpreter k bpf_prog (exec_instr bpf_prog i rs stk code_id tail_call_cnt m addr_map) addr_map
+          | Some i => bpf_interpreter k bpf_prog (exec_instruction bpf_prog i rs stk code_id tail_call_cnt m addr_map) addr_map
           end
         end
       | _ => Stuck
@@ -223,7 +223,7 @@ Fixpoint bpf_interpreter_trace_check
                 | _ => debug_fail_common "Program finished before trace ended"
                 end
               else
-                let next_st := exec_instr bpf_prog ins rs stk code_id tail_call_cnt m addr_map in
+                let next_st := exec_instruction bpf_prog ins rs stk code_id tail_call_cnt m addr_map in
                   match next_st with
                   | Stuck =>
                     match trace with
