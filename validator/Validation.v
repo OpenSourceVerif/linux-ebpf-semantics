@@ -268,7 +268,7 @@ Fixpoint user_jmp_table2formal (jmp_table: list (Z * int64 * code)) : nat -> opt
 Definition semantics_validation_with_helper_check
                                 (check_helper: option nat -> Z -> list (list int64) -> bool)
                                 (bpf_prog: code)
-                                (ctx_ptr: int64)
+                                (ctx_ptr: int64) (ctx_size: Z)
                                 (bpf_maps: list (Z * int64))
                                 (trace: list (list int64))
                                 (jmp_table_max: Z)
@@ -276,7 +276,6 @@ Definition semantics_validation_with_helper_check
                                 (sp_list: list int64) : bool :=
   (** assume some information, only for testing *)
   let fuel := 10000 %nat in (* fixed fuel *)
-  let ctx_size := 32768 %Z in
   (* Code is fetched by slot index, never through data memory. *)
   let (m1, ctx_blk) := Mem.alloc Mem.empty 0 ctx_size in
   let (m2, stk_blk) := Mem.alloc m1 0 bpf_stack_size in
@@ -314,8 +313,8 @@ Definition semantics_validation_with_helper_check
     end
   end.
 
-Definition semantics_validation (bpf_prog: code) (ctx_ptr: int64)
+Definition semantics_validation (bpf_prog: code) (ctx_ptr: int64) (ctx_size: Z)
     (bpf_maps: list (Z * int64)) (trace: list (list int64)) (jmp_table_max: Z)
     (jmp_table: int64 * list (Z * int64 * code)) (sp_list: list int64): bool :=
   semantics_validation_with_helper_check (fun _ _ _ => true)
-    bpf_prog ctx_ptr bpf_maps trace jmp_table_max jmp_table sp_list.
+    bpf_prog ctx_ptr ctx_size bpf_maps trace jmp_table_max jmp_table sp_list.
