@@ -56,11 +56,11 @@ Fixpoint bpf_interpreter (fuel: nat) (bpf_prog: ebpf_prog) (st: outcome) (addr_m
     | Stuck => Stuck
     | Next rs stk code_id tail_call_cnt m =>
       match rs PC with
-      | Vptr b ofs =>
+      | Vlong ofs =>
         match find_code code_id bpf_prog with
         | None => Stuck
         | Some c =>
-          match find_instr (Ptrofs.unsigned ofs) c with
+          match find_instr (Int64.unsigned ofs) c with
           | None => Stuck
           | Some i => bpf_interpreter k bpf_prog (exec_instruction bpf_prog i rs stk code_id tail_call_cnt m addr_map) addr_map
           end
@@ -70,40 +70,6 @@ Fixpoint bpf_interpreter (fuel: nat) (bpf_prog: ebpf_prog) (st: outcome) (addr_m
     end
   end.
 
-Fixpoint find_concrete_address (b: block) (addr_map: list addr_region): option int64 :=
-  match addr_map with
-  | [] => None
-  | h :: t =>
-    if Pos.eqb (base_blk h) b then
-      Some (base_addr h)
-    else
-      find_concrete_address b t
-  end.
-
-Definition cast_address_abs_to_concrete (addr: val) (addr_map: list addr_region): option int64 :=
-  match addr with
-  | Vptr b ofs =>
-    match find_concrete_address b addr_map with
-    | None => None
-    | Some v => Some (Int64.add v (Ptrofs.to_int64 ofs))
-    end
-  | _ => None
-  end.
-
-(*
-Definition is_final_state (ins: instruction) (rs: regset) (addr_map: list addr_region) (init_sp: int64): bool :=
-  match ins with
-  | Pret =>
-    match (rs R10) with
-    | Vptr b ofs =>
-      match cast_address_abs_to_concrete (Vptr b ofs) addr_map with
-      | None => false
-      | Some i => Int64.eq init_sp i
-      end
-    | _ => false
-    end
-  | _ => false
-  end. *)
 Definition is_final_state (ins: instruction) (stk: cstk): bool :=
   match ins with
   | Pret =>
@@ -113,29 +79,18 @@ Definition is_final_state (ins: instruction) (stk: cstk): bool :=
     end
   | _ => false
   end.
-(**r
-- when av is Vlong, just compare two int64
-- when av is ptr, first cast ptr to int64, then compare two int64
-*)
-Definition is_abstract_value_concrete_eq (av: val) (cv: int64) (addr_map: list addr_region): bool :=
+(** Runtime registers are words; Vundef remains unconstrained in a trace. *)
+Definition is_abstract_value_concrete_eq (av: val) (cv: int64): bool :=
   match av with
   | Vlong i => Int64.eq cv i
-  | Vptr b ofs =>
-    match cast_address_abs_to_concrete (Vptr b ofs) addr_map with
-    | None => false
-    | Some i => Int64.eq cv i
-    end
   | Vundef => true
-  (** the Coq model will set some register value to Vundef while the Linux eBPF C version will give arbitrary value: for exmaple, 
-  - the initial state of Coq version set most register to Vundef, while the C version will be zero (?) 
-  - And the internal call produce finishes, r1-r5 are Vundef at Coq, but we don't know the value of C version (?may the old register value?)  *)
   | _ => false
   end.
 
-Definition compare_final_state (rs: regset) (h: list int64) (addr_map: list addr_region): bool :=
+Definition compare_final_state (rs: regset) (h: list int64): bool :=
   match List.nth_error h 0%nat with
   | None => false
-  | Some v => is_abstract_value_concrete_eq (rs R0) v addr_map
+  | Some v => is_abstract_value_concrete_eq (rs R0) v
   end.
 
 Definition nat_of_ireg (r: ireg): nat :=
@@ -154,24 +109,24 @@ Definition nat_of_ireg (r: ireg): nat :=
   | RAX => 11
   end.
 
-Definition compare_trace_at_pc_aux (r: ireg) (rs: regset) (trace: list int64) (addr_map: list addr_region): bool :=
+Definition compare_trace_at_pc_aux (r: ireg) (rs: regset) (trace: list int64): bool :=
   match List.nth_error trace (nat_of_ireg r) with
   | None => false
-  | Some cv => is_abstract_value_concrete_eq (rs r) cv addr_map
+  | Some cv => is_abstract_value_concrete_eq (rs r) cv
   end.
 
-Definition compare_trace_at_pc (rs: regset) (trace: list int64) (addr_map: list addr_region): bool :=
-  compare_trace_at_pc_aux R0 rs trace addr_map &&
-  compare_trace_at_pc_aux R1 rs trace addr_map &&
-  compare_trace_at_pc_aux R2 rs trace addr_map &&
-  compare_trace_at_pc_aux R3 rs trace addr_map &&
-  compare_trace_at_pc_aux R4 rs trace addr_map &&
-  compare_trace_at_pc_aux R5 rs trace addr_map &&
-  compare_trace_at_pc_aux R6 rs trace addr_map &&
-  compare_trace_at_pc_aux R7 rs trace addr_map &&
-  compare_trace_at_pc_aux R8 rs trace addr_map &&
-  compare_trace_at_pc_aux R9 rs trace addr_map &&
-  compare_trace_at_pc_aux R10 rs trace addr_map.
+Definition compare_trace_at_pc (rs: regset) (trace: list int64): bool :=
+  compare_trace_at_pc_aux R0 rs trace &&
+  compare_trace_at_pc_aux R1 rs trace &&
+  compare_trace_at_pc_aux R2 rs trace &&
+  compare_trace_at_pc_aux R3 rs trace &&
+  compare_trace_at_pc_aux R4 rs trace &&
+  compare_trace_at_pc_aux R5 rs trace &&
+  compare_trace_at_pc_aux R6 rs trace &&
+  compare_trace_at_pc_aux R7 rs trace &&
+  compare_trace_at_pc_aux R8 rs trace &&
+  compare_trace_at_pc_aux R9 rs trace &&
+  compare_trace_at_pc_aux R10 rs trace.
 
 Fixpoint bpf_interpreter_trace_check
   (check_helper: option nat -> Z -> list (list int64) -> bool)
@@ -184,16 +139,16 @@ Fixpoint bpf_interpreter_trace_check
     | Stuck => debug_fail_common "Stuck from start"
     | Next rs stk code_id tail_call_cnt m =>
       match rs PC with
-      | Vptr b ofs =>
+      | Vlong ofs =>
         match find_code code_id bpf_prog with
         | None => debug_fail_common "find_code failed"
         | Some c =>
-          match find_instr (Ptrofs.unsigned ofs) c with
+          match find_instr (Int64.unsigned ofs) c with
           | None =>
-              let idx := Z.to_nat (Ptrofs.unsigned ofs) in 
+              let idx := Z.to_nat (Int64.unsigned ofs) in
               match nth_error c idx with
-              | Some raw_insn => debug_fail_decode ofs raw_insn
-              | None => debug_fail_decode_oob ofs
+              | Some raw_insn => debug_fail_decode (Ptrofs.of_int64 ofs) raw_insn
+              | None => debug_fail_decode_oob (Ptrofs.of_int64 ofs)
               end
           | Some ins =>
             match ins with
@@ -207,10 +162,9 @@ Fixpoint bpf_interpreter_trace_check
                 match List.nth_error h 0%nat with
                 | None => debug_fail_common "No R0 found in trace"
                 | Some r0 =>
-                (** TODO: we assume the return value is Vlong, but it is possible to be a pointer *)
-                  if check_helper code_id (Ptrofs.unsigned ofs) trace then
+                  if check_helper code_id (Int64.unsigned ofs) trace then
                   bpf_interpreter_trace_check check_helper k addr_map init_sp bpf_prog t
-                    (Next (nextinstr (rs#R0 <- (Vlong r0))) stk code_id tail_call_cnt m)
+                    (Next (nextinstr ((undef_caller_save_regs rs)#R0 <- (Vlong r0))) stk code_id tail_call_cnt m)
                   else debug_fail_common "Helper event does not match the executed call"
                 end
               end
@@ -218,8 +172,8 @@ Fixpoint bpf_interpreter_trace_check
               if is_final_state ins stk then
                 match trace with
                 | [] => true
-                 (*| [h] => if compare_final_state rs h addr_map then true
-                         else debug_fail_exec 2 ofs ins rs (Pregmap.init (Vlong Int64.zero)) h addr_map *)
+                 (*| [h] => if compare_final_state rs h then true
+                         else debug_fail_exec 2 (Ptrofs.of_int64 ofs) ins rs (Pregmap.init (Vlong Int64.zero)) h addr_map *)
                 | _ => debug_fail_common "Program finished before trace ended"
                 end
               else
@@ -228,56 +182,42 @@ Fixpoint bpf_interpreter_trace_check
                   | Stuck =>
                     match trace with
                     | [] => debug_fail_common "Trace ended before program finished"
-                    | h :: t => debug_fail_exec 1 ofs ins rs rs h addr_map
+                    | h :: t => debug_fail_exec 1 (Ptrofs.of_int64 ofs) ins rs rs h addr_map
                     end
                   | Next rs_after stk_after code_id tail_call_cnt m_after =>
                     match trace with
                     | [] => debug_fail_common "Trace ended before program finished" (* (* The next instruction should be BPF_exit *) bpf_interpreter_trace_check k addr_map init_sp bpf_prog [] next_st *)
                     | h :: t => 
-                      if compare_trace_at_pc rs_after h addr_map then
+                      if compare_trace_at_pc rs_after h then
                         bpf_interpreter_trace_check check_helper k addr_map init_sp bpf_prog t next_st
                       else
-                        debug_fail_exec 0 ofs ins rs rs_after h addr_map
+                        debug_fail_exec 0 (Ptrofs.of_int64 ofs) ins rs rs_after h addr_map
                     end
                 end
             end
           end
         end
-      | _ => debug_fail_common "PC is not a pointer"
+      | _ => debug_fail_common "PC is not a word"
       end
     end
   end.
 
-Definition create_initial_state (ctx stk pc: block): regset :=
-  (* (Pregmap.init (Vlong Int64.zero)) *)
+Definition create_initial_state (ctx stk: int64): regset :=
   (Pregmap.init Vundef)
-    # PC <- (Vptr pc Ptrofs.zero)
-    # R10 <- (Vptr stk (Ptrofs.repr bpf_stack_size))
-    (* # R10 <- (Vptr stk Ptrofs.zero) *)
-    # R1 <- (Vptr ctx Ptrofs.zero)
-    (* # BP  <- Vnullptr *)
+    # PC <- (Vlong Int64.zero)
+    # R10 <- (Vlong stk)
+    # R1 <- (Vlong ctx)
 .
 
-Fixpoint create_jump_table (jmp_blk: block) (jmp_table: list (Z * int64 * code)) (addr_map: list addr_region) (m: mem): (list addr_region) * mem :=
-  match jmp_table with
-  | [] => (addr_map, m)
-  | h1 :: tl =>
-    let (info, h) := h1 in
-      let (index, target) := info in
-  (* we don't need to store the bytecode into memory as we directly access bpf_prog *)
-    let (m1, pc_blk1) := Mem.alloc m 0 (Z.of_nat (8*(List.length h))) in
-    let m2 :=
-      match Mem.storev Mint64 m1 (Vptr jmp_blk (Ptrofs.repr (8*index))) (Vptr pc_blk1 Ptrofs.zero) with
-      | None => (**should be impossible *) m1
-      | Some m' => m'
+Fixpoint create_jump_table (jmp_blk: block) (entries: list (Z * int64 * code))
+    (m: mem): option mem :=
+  match entries with
+  | [] => Some m
+  | ((index, target), _) :: rest =>
+      match Mem.store Mint64 m jmp_blk (8 * index) (Vlong target) with
+      | None => None
+      | Some next => create_jump_table jmp_blk rest next
       end
-    in
-    let addr_map := {| 
-      base_blk := pc_blk1;
-      size_blk := Z.of_nat (8*(List.length h));
-      base_addr := target
-    |} :: addr_map in
-      create_jump_table jmp_blk tl addr_map m2
   end.
 
 Fixpoint create_bpf_maps (bpf_maps: list (Z * int64)) (addr_map: list addr_region) (m: mem): (list addr_region) * mem :=
@@ -293,26 +233,27 @@ Fixpoint create_bpf_maps (bpf_maps: list (Z * int64)) (addr_map: list addr_regio
       create_bpf_maps tl addr_map' m'
   end.
 
-Fixpoint create_addr_map_sp (stk_blk: block) (sp_list: list int64) (addr_map: list addr_region) (m: mem): (list addr_region) * mem :=
+(** Reserve mappings for future Mem.alloc results without allocating those
+    frames twice. The trace must list stack tops in allocation order. *)
+Fixpoint reserve_stack_regions (next: block) (tops: list int64): list addr_region :=
+  match tops with
+  | [] => []
+  | top :: rest =>
+      {| base_blk := next; size_blk := bpf_stack_size;
+         base_addr := Int64.sub top (Int64.repr bpf_stack_size) |}
+      :: reserve_stack_regions (Pos.succ next) rest
+  end.
+
+Definition create_addr_map_sp (stk_blk: block) (sp_list: list int64) (addr_map: list addr_region) (m: mem): (list addr_region) * mem :=
   match sp_list with
   | [] => (addr_map, m)
-  | [h] =>
-    let addr_map' := {| 
-      base_blk := stk_blk;
-      size_blk := bpf_stack_size;
-      base_addr := Int64.sub h (Int64.repr bpf_stack_size)
-    |} :: addr_map in
-      (addr_map', m)
   | h :: tl =>
-    (** because the begin of semantics_validation has allocated the `stk_blk`, so here we first adding the addr_map, then allocate the next one *)
     let addr_map' := {| 
       base_blk := stk_blk;
       size_blk := bpf_stack_size;
       base_addr := Int64.sub h (Int64.repr bpf_stack_size)
-    |} :: addr_map in
-
-    let (m', stk_blk') := Mem.alloc m 0%Z bpf_stack_size in
-      create_addr_map_sp stk_blk' tl addr_map' m'
+    |} :: reserve_stack_regions (Mem.nextblock m) tl ++ addr_map in
+      (addr_map', m)
   end.
 
 
@@ -327,7 +268,7 @@ Fixpoint user_jmp_table2formal (jmp_table: list (Z * int64 * code)) : nat -> opt
 Definition semantics_validation_with_helper_check
                                 (check_helper: option nat -> Z -> list (list int64) -> bool)
                                 (bpf_prog: code)
-                                (ctx_ptr: int64)
+                                (ctx_ptr: int64) (ctx_size: Z)
                                 (bpf_maps: list (Z * int64))
                                 (trace: list (list int64))
                                 (jmp_table_max: Z)
@@ -335,56 +276,45 @@ Definition semantics_validation_with_helper_check
                                 (sp_list: list int64) : bool :=
   (** assume some information, only for testing *)
   let fuel := 10000 %nat in (* fixed fuel *)
-  (* test_bpf's FLAG_LARGE_MEM cases exercise accesses through offset 32760. *)
-  let ctx_size := 32768 %Z in
+  (* Code is fetched by slot index, never through data memory. *)
+  let (m1, ctx_blk) := Mem.alloc Mem.empty 0 ctx_size in
+  let (m2, stk_blk) := Mem.alloc m1 0 bpf_stack_size in
+  let ctx := {| base_blk := ctx_blk; size_blk := ctx_size; base_addr := ctx_ptr |} in
+  let (jmp_ptr, entries) := jmp_table in
+  let layout :=
+    if (0 <? jmp_table_max) && negb (Int64.eq jmp_ptr Int64.zero) then
+      let size := 8 * jmp_table_max in
+      let (m3, jmp_blk) := Mem.alloc m2 0 size in
+      let jmp := {| base_blk := jmp_blk; size_blk := size; base_addr := jmp_ptr |} in
+      option_map (fun m => ([ctx; jmp], m)) (create_jump_table jmp_blk entries m3)
+    else match entries with [] => Some ([ctx], m2) | _ => None end in
+  match layout with
+  | None => false
+  | Some (regions, mem) =>
+    let (regions, mem) := create_bpf_maps bpf_maps regions mem in
+    let (addr_map', m') := create_addr_map_sp stk_blk sp_list regions mem in
+    let r10_base := match sp_list with | [] => (** should be impossible *) Int64.zero | h :: tl => h end in
 
-  (** initial_mem *)
-  let m0 := Mem.empty in
-  (* we don't need to store the bytecode into memory as we directly access bpf_prog *)
-  let (m1, pc_blk) := Mem.alloc m0 0 (Z.of_nat (8*(List.length bpf_prog))) in
-  let (m2, ctx_blk) := Mem.alloc m1 0 ctx_size in
-  let (m3, stk_blk) := Mem.alloc m2 0 bpf_stack_size in
-  (*
-    jmp_blk points to the jump_table used by tail_call functions: where
-    - [i:i+7] stores a point to the jump_table[i]
-  *)
-  let (m4, jmp_blk) := Mem.alloc m3 0 (Z.of_nat (8*33)) (** TODO:  *) in
+    (** initial_regs *)
+    let rs := create_initial_state ctx_ptr r10_base in
+    let init_st := (Next rs [] None 0%nat m') in (** None represents to execute the main_code *)
 
-  (** addr_map: *)
-  let addr_map := [
-    {| 
-      base_blk := pc_blk;
-      size_blk := Z.of_nat (8*(List.length bpf_prog));
-      base_addr := Int64.zero  (** TODO we assume pc address is 0 here *) 
-    |};
-    {| 
-      base_blk := ctx_blk;
-      size_blk := ctx_size;
-      base_addr := ctx_ptr
-    |};
-    {| 
-      base_blk := jmp_blk;
-      size_blk := Z.of_nat (8*33); (** TODO:  *) 
-      base_addr := fst jmp_table
-    |} ] in
-  let (addr_map5, m5) := create_jump_table jmp_blk (snd jmp_table) addr_map m4 in
-  let (addr_map6, m6) := create_bpf_maps bpf_maps addr_map5 m5 in
-
-  let (addr_map', m') := create_addr_map_sp stk_blk sp_list addr_map6 m6 in
-  let r10_base := match sp_list with | [] => (** should be impossible *) Int64.zero | h :: tl => h end in
-
-  (** initial_regs *)
-  let rs := create_initial_state ctx_blk stk_blk pc_blk in
-  let init_st := (Next rs [] None 0%nat m') in (** None represents to execute the main_code *)
-
-    bpf_interpreter_trace_check check_helper fuel addr_map' r10_base
+    match cast_address_abs_to_concrete (Vptr ctx_blk Ptrofs.zero) addr_map',
+          stack_top_word stk_blk bpf_stack_size addr_map' with
+    | Some ctx_word, Some top =>
+      if Int64.eq ctx_word ctx_ptr && Int64.eq top r10_base then
+        bpf_interpreter_trace_check check_helper fuel addr_map' r10_base
           {|  main_code := bpf_prog;
-              jump_table := user_jmp_table2formal (snd jmp_table);
+              jump_table := user_jmp_table2formal entries;
               max_entries := jmp_table_max |}
-          trace init_st.
+          trace init_st
+      else false
+    | _, _ => false
+    end
+  end.
 
-Definition semantics_validation (bpf_prog: code) (ctx_ptr: int64)
+Definition semantics_validation (bpf_prog: code) (ctx_ptr: int64) (ctx_size: Z)
     (bpf_maps: list (Z * int64)) (trace: list (list int64)) (jmp_table_max: Z)
     (jmp_table: int64 * list (Z * int64 * code)) (sp_list: list int64): bool :=
   semantics_validation_with_helper_check (fun _ _ _ => true)
-    bpf_prog ctx_ptr bpf_maps trace jmp_table_max jmp_table sp_list.
+    bpf_prog ctx_ptr ctx_size bpf_maps trace jmp_table_max jmp_table sp_list.

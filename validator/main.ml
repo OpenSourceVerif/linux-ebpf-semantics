@@ -98,6 +98,11 @@ let parse_single_program prog_node =
   let ctx_ptr =
     prog_node |> member "ctx_ptr" |> parse_uint64
   in
+  let ctx_size = match List.assoc_opt "ctx_size" (to_assoc prog_node) with
+    | None -> 32768 (* Legacy traces include FLAG_LARGE_MEM accesses. *)
+    | Some (`Int n) when n > 0 -> n
+    | Some _ -> failwith "ctx_size must be a positive byte count"
+  in
 
   let mem_blocks = 
     prog_node |> member "mem_blocks" |> to_list |> List.map parse_mem_block 
@@ -113,7 +118,7 @@ let parse_single_program prog_node =
   )
   in
   
-  (prog_name, prog_insn, trace, sp_list, ctx_ptr, mem_blocks, jmp_max_entries, jmp_table)
+  (prog_name, prog_insn, trace, sp_list, ctx_ptr, ctx_size, mem_blocks, jmp_max_entries, jmp_table)
 
 let load_traces_from_json trace_root filename =
   let path = Filename.concat trace_root (filename ^ ".json") in
@@ -187,7 +192,7 @@ let validate_legacy_traces ?(validate = semantics_validation)
   
   let passed_count = ref 0 in
 
-  List.iteri (fun i (prog_name, prog_mock, trace_mock, sp_list, ctx_ptr, mem_blocks, jmp_max_entries, jmp_table) ->
+  List.iteri (fun i (prog_name, prog_mock, trace_mock, sp_list, ctx_ptr, ctx_size, mem_blocks, jmp_max_entries, jmp_table) ->
     if verbose then begin
       Printf.printf "=================================================\n";
       Printf.printf "Validating Program [%d]: %s\n" (i + 1) prog_name;
@@ -207,6 +212,7 @@ let validate_legacy_traces ?(validate = semantics_validation)
     let result = validate
                     (cast_list prog_mock)
                     (compcert_int64_of_native ctx_ptr)
+                    (coq_Z_of_int ctx_size)
                     (cast_mem_blocks mem_blocks)
                     (cast_trace trace_mock)
                     (coq_Z_of_int jmp_max_entries)
